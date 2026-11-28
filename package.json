@@ -7,7 +7,7 @@
     "build": "vite build",
     "dev": "vite build --watch",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/matcher.test.ts"
+    "test": "tsx --test src/*.test.ts"
   },
   "keywords": [
     "chrome-extension",

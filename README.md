@@ -92,7 +92,7 @@ Pushes and merges to `main` update the rolling `Latest build` release. Version t
 
 ## How to Test
 
-Run the automated matcher tests with `npm test`.
+Run the automated matcher and storage import tests with `npm test` (no Chrome or DOM required).
 
 Then check the extension manually:
 

@@ -24,18 +24,6 @@ function setStatus(message: string): void {
   }
 }
 
-function emptyDraft(): SavedScript {
-  const now = Date.now();
-  return {
-    id: crypto.randomUUID(),
-    name: "",
-    urlPattern: "",
-    code: "",
-    createdAt: now,
-    updatedAt: now
-  };
-}
-
 function currentScript(): SavedScript {
   return {
     id: editingId ?? crypto.randomUUID(),

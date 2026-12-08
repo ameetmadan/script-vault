@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { importScripts } from "./storage";
+import { deleteScript, getScripts, importScripts, saveScript } from "./storage";
 import type { SavedScript } from "./types";
 
 const valid: SavedScript = {
@@ -75,3 +75,59 @@ test("importScripts accepts an empty array to clear the collection", async (t) =
   assert.equal(set.mock.callCount(), 1);
   assert.deepEqual(data, { savedScripts: [], unrelated: "keep" });
 });
+
+for (const replacing of [false, true]) {
+  test(`saveScript ${replacing ? "replaces an existing ID without duplicates" : "inserts a new ID"} and preserves other data`, async (t) => {
+    const { data } = storageMock(t);
+    const oldest = { ...valid, id: "oldest", updatedAt: 5 };
+    const newest = { ...valid, id: "newest", updatedAt: 50 };
+    const existing = { ...valid, id: "target", updatedAt: 15 };
+    data.savedScripts = replacing ? [oldest, existing, newest] : [oldest, newest];
+    const saved = {
+      ...valid, id: "target", name: " \tEdited\n", urlPattern: " \nhttps://edited.example/*\t",
+      code: " \n  console.log('edited');\n\t", createdAt: 12, updatedAt: 30
+    };
+
+    await saveScript(saved);
+
+    assert.deepEqual(data, {
+      savedScripts: [newest, { ...saved, name: "Edited", urlPattern: "https://edited.example/*" }, oldest],
+      unrelated: "keep"
+    });
+  });
+}
+
+for (const id of ["target", "unknown"]) {
+  test(`deleteScript handles ${id} without deleting unrelated scripts`, async (t) => {
+    const { data } = storageMock(t);
+    const oldest = { ...valid, id: "oldest", updatedAt: 5 };
+    const target = { ...valid, id: "target", updatedAt: 30 };
+    const newest = { ...valid, id: "newest", updatedAt: 50 };
+    data.savedScripts = [oldest, target, newest];
+
+    await deleteScript(id);
+
+    assert.deepEqual(data, {
+      savedScripts: id === "target" ? [newest, oldest] : [newest, target, oldest],
+      unrelated: "keep"
+    });
+  });
+}
+
+test("getScripts returns an empty array when the storage key is missing", async (t) => {
+  const { data, set } = storageMock(t);
+  delete data.savedScripts;
+  assert.deepEqual(await getScripts(), []);
+  assert.deepEqual(data, { unrelated: "keep" });
+  assert.equal(set.mock.callCount(), 0);
+});
+
+for (const value of [null, true, 42, "text", {}]) {
+  test(`getScripts returns an empty array for non-array ${JSON.stringify(value)}`, async (t) => {
+    const { data, set } = storageMock(t);
+    data.savedScripts = value;
+    assert.deepEqual(await getScripts(), []);
+    assert.deepEqual(data, { savedScripts: value, unrelated: "keep" });
+    assert.equal(set.mock.callCount(), 0);
+  });
+}

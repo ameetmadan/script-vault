@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { deleteScript, getScripts, importScripts, saveScript } from "./storage";
+import { deleteScript, exportScripts, getScripts, importScripts, saveScript } from "./storage";
 import type { SavedScript } from "./types";
 
 const valid: SavedScript = {
@@ -131,3 +131,54 @@ for (const value of [null, true, 42, "text", {}]) {
     assert.equal(set.mock.callCount(), 0);
   });
 }
+
+
+test("exportScripts preserves every field in descending updatedAt order without writing", async (t) => {
+  const { data, set } = storageMock(t);
+  const oldest = { ...valid, id: "oldest", updatedAt: 5 };
+  const newest = {
+    ...valid, id: "newest", name: "Newest", urlPattern: "https://*.example.org/*",
+    code: " \n\tconsole.log(\"quoted\", 'C:\\scripts');\n ", createdAt: 25, updatedAt: 50
+  };
+  const middle = { ...valid, id: "middle", updatedAt: 30 };
+  data.savedScripts = [oldest, newest, middle];
+  const before = structuredClone(data);
+
+  assert.deepEqual(JSON.parse(await exportScripts()), [newest, middle, oldest]);
+  assert.equal(set.mock.callCount(), 0);
+  assert.deepEqual(data, before);
+});
+
+for (const missing of [false, true]) {
+  test(`exportScripts exports an empty array for a ${missing ? "missing" : "empty"} collection`, async (t) => {
+    const { data, set } = storageMock(t);
+    if (missing) delete data.savedScripts;
+    else data.savedScripts = [];
+    const before = structuredClone(data);
+
+    assert.deepEqual(JSON.parse(await exportScripts()), []);
+    assert.equal(set.mock.callCount(), 0);
+    assert.deepEqual(data, before);
+  });
+}
+
+test("exportScripts and importScripts restore the complete normalized collection", async (t) => {
+  const { data, set } = storageMock(t);
+  const oldest = {
+    ...valid, id: "oldest", name: "Example", urlPattern: "https://example.com/*",
+    code: " \n\tconsole.log(\"quoted\", 'C:\\scripts');\n "
+  };
+  const newest = {
+    ...oldest, id: "newest", name: "Other", urlPattern: "*://localhost:3000/*",
+    code: "\n  console.log('other');\n\t", createdAt: 30, updatedAt: 50
+  };
+  data.savedScripts = [oldest, newest];
+  const expected = structuredClone({ savedScripts: [newest, oldest], unrelated: "keep" });
+
+  const backup = await exportScripts();
+  data.savedScripts = [];
+  await importScripts(backup);
+
+  assert.equal(set.mock.callCount(), 1);
+  assert.deepEqual(data, expected);
+});

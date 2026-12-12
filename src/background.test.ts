@@ -18,7 +18,7 @@ function installChrome(t: TestContext, value: unknown) {
   });
 }
 
-test("background run-script messages", async (t) => {
+test("background messages", async (t) => {
   let listener: Listener | undefined;
   const event = { addListener: () => {} };
   installChrome(t, {
@@ -103,4 +103,60 @@ test("background run-script messages", async (t) => {
     assert.deepEqual(await run(saved.id), { ok: false, message: "Injection permission denied" });
     assert.equal(executeScript.mock.callCount(), 1);
   });
+
+  const messageCases = [
+    {
+      name: "returns the active tab URL",
+      type: "get-active-tab-url",
+      tabs: [{ id: 73, url: "https://example.com/page" }],
+      expected: { ok: true, url: "https://example.com/page" }
+    },
+    {
+      name: "returns an error when no active tab exists",
+      type: "get-active-tab-url",
+      tabs: [],
+      expected: { ok: false, message: "No active tab found." }
+    },
+    {
+      name: "returns tabs.query rejection to the caller",
+      type: "get-active-tab-url",
+      tabs: [],
+      failure: new Error("Tab query failed"),
+      expected: { ok: false, message: "Tab query failed" }
+    },
+    {
+      name: "rejects unsupported messages without storage access or injection",
+      type: "unsupported-message",
+      tabs: [],
+      expected: { ok: false, message: "Unsupported message type." }
+    }
+  ];
+  for (const scenario of messageCases) {
+    await t.test(scenario.name, async (t) => {
+      const query = t.mock.fn(async (_query: chrome.tabs.QueryInfo) => {
+        if (scenario.failure) throw scenario.failure;
+        return scenario.tabs;
+      });
+      const get = t.mock.fn(async () => ({ savedScripts: [] }));
+      const executeScript = t.mock.fn(async () => []);
+      installChrome(t, {
+        tabs: { query },
+        storage: { local: { get } },
+        scripting: { executeScript }
+      });
+      const respond = t.mock.fn();
+      assert.equal(onMessage({ type: scenario.type }, {}, respond), true);
+      // Let the listener's promise chain settle, including any duplicate response.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(respond.mock.callCount(), 1);
+      assert.deepEqual(respond.mock.calls[0].arguments, [scenario.expected]);
+      assert.equal(query.mock.callCount(), scenario.type === "get-active-tab-url" ? 1 : 0);
+      if (scenario.type === "get-active-tab-url") {
+        assert.deepEqual(query.mock.calls[0].arguments, [{ active: true, currentWindow: true }]);
+      }
+      assert.equal(get.mock.callCount(), 0);
+      assert.equal(executeScript.mock.callCount(), 0);
+    });
+  }
+
 });

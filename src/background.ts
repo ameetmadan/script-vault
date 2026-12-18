@@ -1,3 +1,4 @@
+import { injectIntoMatchingDocument } from "./injection";
 import { matchesUrl } from "./matcher";
 import { getScripts } from "./storage";
 import type { BackgroundRequest, RunScriptResult, SavedScript } from "./types";
@@ -98,7 +99,7 @@ async function runScriptById(scriptId: string): Promise<RunScriptResult> {
     throw new Error(`Current tab does not match ${savedScript.urlPattern}`);
   }
 
-  await injectScript(tabId, savedScript);
+  await injectScript(tabId, savedScript, currentUrl);
 
   return {
     ok: true,
@@ -107,22 +108,16 @@ async function runScriptById(scriptId: string): Promise<RunScriptResult> {
   };
 }
 
-async function injectScript(tabId: number, savedScript: SavedScript): Promise<void> {
-  await chrome.scripting.executeScript({
+async function injectScript(tabId: number, savedScript: SavedScript, expectedUrl: string): Promise<void> {
+  const results = await chrome.scripting.executeScript({
     target: { tabId },
-    world: "MAIN",
-    func: (code: string) => {
-      const script = document.createElement("script");
-      script.textContent = code;
-      const parent = document.documentElement || document.head || document.body;
-      if (!parent) {
-        throw new Error("Document is not ready for script injection.");
-      }
-      parent.appendChild(script);
-      script.remove();
-    },
-    args: [savedScript.code]
+    world: "ISOLATED",
+    func: injectIntoMatchingDocument,
+    args: [savedScript.code, expectedUrl]
   });
+  if (results.length !== 1 || results[0].result !== true) {
+    throw new Error("Tab navigated before script execution. Run the script again on the intended page.");
+  }
 }
 
 chrome.runtime.onMessage.addListener((message: BackgroundRequest, _sender, sendResponse) => {

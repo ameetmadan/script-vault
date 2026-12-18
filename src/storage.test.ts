@@ -11,6 +11,7 @@ const valid: SavedScript = {
 function storageMock(t: TestContext) {
   const initial = { savedScripts: [{ ...valid, id: "previous" }], unrelated: "keep" };
   const data: Record<string, unknown> = structuredClone(initial);
+  const get = t.mock.fn(async (key: string) => structuredClone({ [key]: data[key] }));
   const set = t.mock.fn(async (values: Record<string, unknown>) => {
     Object.assign(data, structuredClone(values));
   });
@@ -18,14 +19,14 @@ function storageMock(t: TestContext) {
   Object.defineProperty(globalThis, "chrome", {
     configurable: true,
     value: { storage: { local: {
-      get: async (key: string) => structuredClone({ [key]: data[key] }), set
+      get, set
     } } }
   });
   t.after(() => {
     if (descriptor) Object.defineProperty(globalThis, "chrome", descriptor);
     else Reflect.deleteProperty(globalThis, "chrome");
   });
-  return { initial, data, set };
+  return { initial, data, get, set };
 }
 
 const rejected: [string, string, string][] = [
@@ -182,3 +183,38 @@ test("exportScripts and importScripts restore the complete normalized collection
   assert.equal(set.mock.callCount(), 1);
   assert.deepEqual(data, expected);
 });
+
+for (const [name, operation] of [
+  ["getScripts", () => getScripts()],
+  ["exportScripts", () => exportScripts()],
+  ["saveScript", () => saveScript(valid)],
+  ["deleteScript", () => deleteScript("previous")]
+] as const) {
+  test(`${name} propagates a failed read without writing`, async (t) => {
+    const { initial, data, get, set } = storageMock(t);
+    const error = new Error("Storage read failed");
+    get.mock.mockImplementation(async () => { throw error; });
+
+    await assert.rejects(operation(), (caught) => caught === error);
+
+    assert.equal(set.mock.callCount(), 0);
+    assert.deepEqual(data, initial);
+  });
+}
+
+for (const [name, operation] of [
+  ["saveScript", () => saveScript(valid)],
+  ["deleteScript", () => deleteScript("previous")],
+  ["importScripts", () => importScripts(JSON.stringify([valid]))]
+] as const) {
+  test(`${name} propagates a failed write without changing storage`, async (t) => {
+    const { initial, data, set } = storageMock(t);
+    const error = new Error("Storage write failed");
+    set.mock.mockImplementation(async () => { throw error; });
+
+    await assert.rejects(operation(), (caught) => caught === error);
+
+    assert.equal(set.mock.callCount(), 1);
+    assert.deepEqual(data, initial);
+  });
+}

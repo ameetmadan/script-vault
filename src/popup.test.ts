@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
-import type { SavedScript } from "./types";
+import type { BackgroundResponse, SavedScript } from "./types";
 
 // Only the DOM surface used to render the popup; events use Node's EventTarget.
 class Element extends EventTarget {
@@ -32,32 +32,60 @@ const saved: SavedScript[] = [
   { id: "d", name: "Delta common", urlPattern: "https://UrlNeedle.test/*", code: "console.log('fourth')", createdAt: 1, updatedAt: 30 }
 ];
 
+let fixtureId = 0;
+async function popupFixture(t: TestContext, available = true, confirmed = true,
+  response: BackgroundResponse = { ok: true }) {
+  const search = new Element("input");
+  const list = new Element("div");
+  const elements = new Map([
+    ["#search", search], ["#script-list", list],
+    ["#status", new Element("p")], ["#active-url", new Element("p")],
+    ["#open-options", new Element("button")]
+  ]);
+  installGlobal(t, "document", {
+    querySelector: (selector: string) => elements.get(selector) ?? null,
+    createElement: (tag: string) => new Element(tag)
+  });
+  const messages: unknown[] = [];
+  const confirmations: string[] = [];
+  installGlobal(t, "window", { confirm: (message: string) => {
+    confirmations.push(message);
+    return confirmed;
+  } });
+  installGlobal(t, "chrome", {
+    storage: { local: { get: async (key: string) => {
+      assert.equal(key, "savedScripts");
+      return { savedScripts: structuredClone(saved) };
+    } } },
+    runtime: { sendMessage: async (message: unknown) => {
+      messages.push(message);
+      if ((message as { type: string }).type === "run-script") return response;
+      assert.deepEqual(message, { type: "get-active-tab-url" });
+      return available ? { ok: true, url: "https://example.com/path" } : { ok: false, message: "No active tab URL" };
+    } }
+  });
+  // Distinct module instances capture each fixture, without cached popup state.
+  await import(`./popup.ts?fixture=${fixtureId++}`);
+  await setImmediate();
+  assert.deepEqual(messages, [{ type: "get-active-tab-url" }]);
+  return {
+    search, list, messages, confirmations,
+    status: elements.get("#status")!,
+    async run(name: string) {
+      const card = list.children.find((child) =>
+        child.tagName === "article" && child.children[0].children[0].textContent === name);
+      assert.ok(card, `Missing script card: ${name}`);
+      const button = card.children[3].children.find((child) => child.textContent === "Run");
+      assert.ok(button, "Missing Run button");
+      button.dispatchEvent(new Event("click"));
+      await setImmediate();
+    }
+  };
+}
+
 for (const available of [true, false]) {
   test(`popup search and ordering with active URL ${available ? "available" : "unavailable"}`, async (t) => {
-    const search = new Element("input");
-    const list = new Element("div");
-    const elements = new Map([
-      ["#search", search], ["#script-list", list],
-      ["#status", new Element("p")], ["#active-url", new Element("p")],
-      ["#open-options", new Element("button")]
-    ]);
-    installGlobal(t, "document", {
-      querySelector: (selector: string) => elements.get(selector) ?? null,
-      createElement: (tag: string) => new Element(tag)
-    });
-    installGlobal(t, "chrome", {
-      storage: { local: { get: async (key: string) => {
-        assert.equal(key, "savedScripts");
-        return { savedScripts: structuredClone(saved) };
-      } } },
-      runtime: { sendMessage: async (message: unknown) => {
-        assert.deepEqual(message, { type: "get-active-tab-url" });
-        return available ? { ok: true, url: "https://example.com/path" } : { ok: false, message: "No active tab URL" };
-      } }
-    });
-    // Distinct module instances capture each fixture, without cached popup state.
-    await import(`./popup.ts?active-url=${available}`);
-    await setImmediate();
+    const { search, list } = await popupFixture(t, available);
     const names = () => list.children.filter((child) => child.tagName === "article")
       .map((card) => card.children[0].children[0].textContent);
     const expected = available
@@ -87,5 +115,45 @@ for (const available of [true, false]) {
         }
       });
     }
+  });
+}
+
+
+test("Run cancellation does not send a run-script message", async (t) => {
+  const popup = await popupFixture(t, true, false);
+  await popup.run("Alpha common");
+  assert.deepEqual(popup.confirmations, ['Run "Alpha common" on:\nhttps://example.com/path']);
+  assert.deepEqual(popup.messages, [{ type: "get-active-tab-url" }]);
+  assert.equal(popup.status.textContent, "");
+});
+
+for (const available of [true, false]) {
+  test(`Run refuses ${available ? "a nonmatching" : "an unavailable"} URL before confirmation`, async (t) => {
+    const popup = await popupFixture(t, available);
+    const script = available ? saved[1] : saved[0];
+    await popup.run(script.name);
+    assert.deepEqual(popup.confirmations, []);
+    assert.deepEqual(popup.messages, [{ type: "get-active-tab-url" }]);
+    assert.equal(popup.status.textContent,
+      `Refused to run "${script.name}". Current tab must match ${script.urlPattern}.`);
+  });
+}
+
+for (const [response, expected] of [
+  [{ ok: true, message: "Background completed" }, "Background completed"],
+  [{ ok: false, message: "Background refused" }, "Background refused"],
+  [{ ok: true }, "Script ran."],
+  [{ ok: false }, "Script failed."]
+] as const) {
+  test(`Run confirmation sends the selected ID and displays ${expected}`, async (t) => {
+    const popup = await popupFixture(t, true, true, response);
+    // Alpha is not the first rendered card, so an accidental first-item ID fails.
+    await popup.run("Alpha common");
+    assert.deepEqual(popup.confirmations, ['Run "Alpha common" on:\nhttps://example.com/path']);
+    assert.deepEqual(popup.messages, [
+      { type: "get-active-tab-url" },
+      { type: "run-script", scriptId: "a" }
+    ]);
+    assert.equal(popup.status.textContent, expected);
   });
 }

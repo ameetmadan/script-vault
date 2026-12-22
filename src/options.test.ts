@@ -2,19 +2,19 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
-import { Window, type HTMLInputElement } from "happy-dom";
+import { Window, type HTMLButtonElement, type HTMLInputElement } from "happy-dom";
 import type { SavedScript } from "./types";
 
 const now = 2000;
 const id = "00000000-0000-4000-8000-000000000055";
 let instance = 0;
 
-async function setup(t: TestContext, existing?: SavedScript) {
+async function setup(t: TestContext, existing?: SavedScript, seed = existing ? [existing] : []) {
   const window = new Window({
     url: `https://extension.test/options.html${existing ? `?edit=${existing.id}` : ""}`
   });
   window.document.body.innerHTML = await readFile(new URL("./options.html", import.meta.url), "utf8");
-  const data = { savedScripts: existing ? [structuredClone(existing)] : [] as SavedScript[] };
+  const data = { savedScripts: structuredClone(seed) };
   const set = t.mock.fn(async (values: typeof data) => {
     Object.assign(data, structuredClone(values));
   });
@@ -49,7 +49,25 @@ async function setup(t: TestContext, existing?: SavedScript) {
     assert.equal(event.defaultPrevented, true);
     await setImmediate();
   }
-  return { data, set, uuid, input, status, submit };
+  async function clickTransfer(selector: "#import-json" | "#export-json") {
+    window.document.querySelector<HTMLButtonElement>(selector)!.click();
+    await setImmediate();
+  }
+  const entries = () => Array.from(window.document.querySelectorAll("#saved-list .script-item"))
+    .map((item) => ({
+      name: item.querySelector("strong")!.textContent,
+      urlPattern: item.querySelector("p")!.textContent
+    }));
+  const editor = () => ({
+    name: input("#name").value,
+    urlPattern: input("#url-pattern").value,
+    code: input("#code").value,
+    title: window.document.querySelector("#form-title")!.textContent,
+    deleteDisabled: window.document.querySelector<HTMLButtonElement>("#delete-script")!.disabled
+  });
+  return { data, set, uuid, input, status, submit, clickTransfer, entries, editor,
+    listText: () => window.document.querySelector("#saved-list")!.textContent };
+
 }
 
 for (const [selector, message] of [
@@ -109,3 +127,72 @@ test("options loads an edit query and preserves identity and creation time on sa
   assert.equal(page.set.mock.callCount(), 1);
   assert.equal(page.status(), 'Saved "Edited".');
 });
+
+const original: SavedScript = {
+  id: "original", name: "Original", urlPattern: "https://original.test/*",
+  code: "original();", createdAt: 100, updatedAt: 500
+};
+const replacement: SavedScript = {
+  id: "replacement", name: "Replacement", urlPattern: "https://replacement.test/*",
+  code: "replacement();", createdAt: 200, updatedAt: 600
+};
+
+test("options exports the seeded collection without writing storage", async (t) => {
+  const page = await setup(t, undefined, [original, replacement]);
+  page.input("#transfer-json").value = "stale payload";
+  await page.clickTransfer("#export-json");
+  assert.deepEqual(JSON.parse(page.input("#transfer-json").value), [replacement, original]);
+  assert.equal(page.status(), "Exported scripts to JSON.");
+  assert.equal(page.set.mock.callCount(), 0);
+  assert.deepEqual(page.data.savedScripts, [original, replacement]);
+});
+
+for (const collection of [[replacement], []]) {
+  test(`options imports ${collection.length ? "a replacement collection" : "an empty collection"} and refreshes the list`, async (t) => {
+    const page = await setup(t, undefined, [original]);
+    assert.deepEqual(page.entries(), [{ name: original.name, urlPattern: original.urlPattern }]);
+    page.input("#transfer-json").value = JSON.stringify(collection);
+    await page.clickTransfer("#import-json");
+    assert.deepEqual(page.data.savedScripts, collection);
+    assert.equal(page.set.mock.callCount(), 1);
+    assert.deepEqual(page.entries(), collection.map(({ name, urlPattern }) => ({ name, urlPattern })));
+    if (!collection.length) assert.equal(page.listText(), "No saved scripts yet.");
+    assert.equal(page.status(), "Imported scripts from JSON.");
+  });
+}
+
+for (const remains of [true, false]) {
+  test(`options import ${remains ? "reloads" : "resets"} the queried editor`, async (t) => {
+    const page = await setup(t, original);
+    assert.equal(page.editor().name, original.name);
+    assert.equal(page.editor().deleteDisabled, false);
+    const imported = { ...replacement, id: remains ? original.id : replacement.id };
+    page.input("#transfer-json").value = JSON.stringify([imported]);
+    await page.clickTransfer("#import-json");
+    assert.deepEqual(page.editor(), remains ? {
+      name: imported.name, urlPattern: imported.urlPattern, code: imported.code,
+      title: "Edit Script", deleteDisabled: false
+    } : { name: "", urlPattern: "", code: "", title: "Add Script", deleteDisabled: true });
+    assert.deepEqual(page.data.savedScripts, [imported]);
+    assert.deepEqual(page.entries(), [{ name: imported.name, urlPattern: imported.urlPattern }]);
+    assert.equal(page.status(), "Imported scripts from JSON.");
+  });
+}
+
+for (const [payload, message] of [
+  ["{", "Import must be valid JSON."],
+  [JSON.stringify([replacement, { id: "incomplete" }]), "Script at index 1 is missing required fields."]
+]) {
+  test(`options rejects invalid import: ${message}`, async (t) => {
+    const page = await setup(t, original);
+    const entries = page.entries();
+    const editor = page.editor();
+    page.input("#transfer-json").value = payload;
+    await page.clickTransfer("#import-json");
+    assert.equal(page.status(), message);
+    assert.equal(page.set.mock.callCount(), 0);
+    assert.deepEqual(page.data.savedScripts, [original]);
+    assert.deepEqual(page.entries(), entries);
+    assert.deepEqual(page.editor(), editor);
+  });
+}

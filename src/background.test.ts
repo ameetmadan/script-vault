@@ -104,6 +104,35 @@ test("background messages", async (t) => {
     assert.equal(executeScript.mock.callCount(), 1);
   });
 
+  for (const stage of ["storage.local.get", "tabs.query"]) {
+    await t.test(`returns run-script ${stage} rejection without injecting`, async (t) => {
+      const error = new Error(`${stage} failed`);
+      const get = t.mock.fn(async () => {
+        if (stage === "storage.local.get") throw error;
+        return { savedScripts: [saved] };
+      });
+      const query = t.mock.fn(async () => {
+        if (stage === "tabs.query") throw error;
+        return [{ id: 73, url: "https://example.com/page" }];
+      });
+      const executeScript = t.mock.fn(async () => []);
+      installChrome(t, {
+        tabs: { query },
+        storage: { local: { get } },
+        scripting: { executeScript }
+      });
+      const respond = t.mock.fn();
+      assert.equal(onMessage({ type: "run-script", scriptId: saved.id }, {}, respond), true);
+      // Let the listener's promise chain settle, including any duplicate response.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(respond.mock.callCount(), 1);
+      assert.deepEqual(respond.mock.calls[0].arguments, [{ ok: false, message: error.message }]);
+      assert.equal(get.mock.callCount(), 1);
+      assert.equal(query.mock.callCount(), stage === "tabs.query" ? 1 : 0);
+      assert.equal(executeScript.mock.callCount(), 0);
+    });
+  }
+
   const messageCases = [
     {
       name: "returns the active tab URL",
